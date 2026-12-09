@@ -30,9 +30,8 @@
 // failed rules a ValidationException (422 JSON, or a redirect back with errors
 // and old input).
 import "std"
-import "apogee-http"
+import { HttpException, Request, ValidatesWhenResolved } from "apogee-http"
 import "validator.grav"
-import "messages.grav"
 
 namespace apogee {
 

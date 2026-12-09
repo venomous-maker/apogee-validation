@@ -16,13 +16,13 @@ namespace apogee {
             return self;
         }
         // Whether `field` has an error (a `*` pattern matches: "items.*.price").
-        fn has(field: string) -> bool { return self.get(field).size() > 0; }
+        fn has(field: string) -> bool { return !self.get(field).isEmpty(); }
         fn hasAny(fields: Array<string>) -> bool { for (f in fields) { if (self.has(f)) { return true; } } return false; }
         // The first message for `field` (or for any field when ""), or "".
         fn first(field: string = "") -> string {
-            if (field == "") { return self.order.size() == 0 ? "" : self.byField[self.order[0]][0]; }
+            if (field == "") { return self.order.isEmpty() ? "" : self.byField[self.order[0]][0]; }
             let all = self.get(field);
-            return all.size() == 0 ? "" : all[0];
+            return all.isEmpty() ? "" : all[0];
         }
         fn get(field: string) -> Array<string> {
             if (Str.indexOf(field, "*") < 0) { return self.byField.getOr(field, new Array<string>()); }
@@ -38,8 +38,8 @@ namespace apogee {
         }
         fn fields() -> Array<string> { return self.order; }
         fn count() -> int { let n = 0; for (f in self.order) { n += self.byField[f].size(); } return n; }
-        fn isEmpty() -> bool { return self.order.size() == 0; }
-        fn isNotEmpty() -> bool { return self.order.size() > 0; }
+        fn isEmpty() -> bool { return self.order.isEmpty(); }
+        fn isNotEmpty() -> bool { return !self.order.isEmpty(); }
         // Field -> its messages (for JSON: {"errors": {...}}).
         fn toMap() -> HashMap<string, any> {
             let out = new HashMap<string, any>();

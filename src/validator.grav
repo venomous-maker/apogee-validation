@@ -20,7 +20,7 @@
 // validated data. A field path may use `*` for each element ("items.*.qty").
 import "std"
 import "std/net"
-import "apogee-http"
+import { FlashStore, HttpException, Plain, Renderable, Request, Response, UploadedFile } from "apogee-http"
 import "messages.grav"
 import "rules.grav"
 
@@ -357,9 +357,9 @@ namespace apogee {
                     failures.push(self.messageFor(pattern, field, r, kind));
                 }
                 for (m in failures) { self.bag.add(field, Messages.fill(m, self.attributeName(field), new HashMap<string, string>())); }
-                if (failures.size() > 0 && (fr.bail || self.stopOnFirstFailure)) { return; }
+                if (!failures.isEmpty() && (fr.bail || self.stopOnFirstFailure)) { return; }
                 // A field that is not of the right type does not get its size rules checked against nonsense.
-                if (failures.size() > 0 && (r.name == "numeric" || r.name == "integer" || r.name == "array" || r.name == "string")) { return; }
+                if (!failures.isEmpty() && (r.name == "numeric" || r.name == "integer" || r.name == "array" || r.name == "string")) { return; }
             }
         }
         static fn isImplicit(r: ParsedRule) -> bool {
@@ -431,7 +431,7 @@ namespace apogee {
                 case "array": {
                     if (v is Array<any>) { return true; }
                     if (!(v is HashMap<string, any>)) { return false; }
-                    if (p.size() == 0) { return true; }
+                    if (p.isEmpty()) { return true; }
                     for (k in (v as HashMap<string, any>).keys()) { if (!p.contains(k)) { return false; } }
                     return true;
                 }
@@ -483,7 +483,7 @@ namespace apogee {
                 case "same": return Validator.textOf(v) == Validator.textOf(self.value(p[0]))
                 case "different": return Validator.textOf(v) != Validator.textOf(self.value(p[0]))
                 case "confirmed": {
-                    let other = p.size() > 0 && p[0] != "" ? p[0] : field + "_confirmation";
+                    let other = !p.isEmpty() && p[0] != "" ? p[0] : field + "_confirmation";
                     return self.present(other) && Validator.textOf(v) == Validator.textOf(self.value(other));
                 }
                 case "starts_with": { let t = Validator.textOf(v); for (x in p) { if (Str.startsWith(t, x)) { return true; } } return false; }
@@ -528,7 +528,7 @@ namespace apogee {
         // ── helpers for the rules ──────────────────────────────────────────────
         // Whether the field p[0] has one of the values p[1..] ("null" matches a missing/null one).
         private fn otherIs(p: Array<string>) -> bool {
-            if (p.size() == 0) { return false; }
+            if (p.isEmpty()) { return false; }
             let other = self.value(p[0]);
             let text = other == null ? "null" : Validator.textOf(other);
             if (other is bool) { text = (other as bool) ? "true" : "false"; }
@@ -652,7 +652,7 @@ namespace apogee {
             let sep = Str.indexOf(s, "://");
             if (sep <= 0 || !Url.isValid(s)) { return false; }
             let scheme = Str.lower(s[..sep]);
-            if (schemes.size() > 0) { return schemes.contains(scheme); }
+            if (!schemes.isEmpty()) { return schemes.contains(scheme); }
             return Validator.listed(scheme, "http,https,ftp,ftps,ws,wss") && s.length > sep + 3;
         }
         static fn isMac(s: string) -> bool {
@@ -791,7 +791,7 @@ namespace apogee {
         }
         private fn countRows(r: ParsedRule, field: string, v: any) -> long {
             if (Validator.presence == null) { throw new StateError("unique/exists rules need Validator.presence (the framework sets it for Orbit)"); }
-            let table = r.params.size() > 0 ? r.params[0] : "";
+            let table = !r.params.isEmpty() ? r.params[0] : "";
             let column = r.params.size() > 1 && r.params[1] != "" ? r.params[1] : Str.split(field, ".")[Str.split(field, ".").size() - 1];
             let excludeId = r.spec != null ? r.spec.ignoreId : (r.params.size() > 2 && r.params[2] != "NULL" ? r.params[2] : "");
             let idColumn = r.spec != null ? r.spec.idColumn : (r.params.size() > 3 ? r.params[3] : "id");
@@ -822,7 +822,7 @@ namespace apogee {
         private fn placeholders(r: ParsedRule) -> HashMap<string, string> {
             let m = new HashMap<string, string>();
             let p = r.params;
-            let first = p.size() > 0 ? p[0] : "";
+            let first = !p.isEmpty() ? p[0] : "";
             switch (r.name) {
                 case "min", "min_digits": m.put("min", first)
                 case "max", "max_digits": m.put("max", first)
@@ -839,7 +839,7 @@ namespace apogee {
                     m.put("other", self.attributeName(first));
                     let rest = new Array<string>();
                     for (i in 1..p.size()) { rest.push(p[i]); }
-                    m.put("value", rest.size() > 0 ? rest[0] : "");
+                    m.put("value", !rest.isEmpty() ? rest[0] : "");
                     m.put("values", Str.join(rest, ", "));
                 }
                 case "required_if_accepted", "required_if_declined", "prohibited_if_accepted", "prohibited_if_declined": m.put("other", self.attributeName(first))

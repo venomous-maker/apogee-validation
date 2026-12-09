@@ -1,6 +1,6 @@
 // install.grav — what importing apogee-validation turns on: req.validate().
 import "std"
-import "apogee-http"
+import { Request } from "apogee-http"
 import "validator.grav"
 
 namespace apogee {

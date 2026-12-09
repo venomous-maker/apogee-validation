@@ -9,7 +9,7 @@
 //       if (Str.contains(value as string, "--")) { fail("The :attribute must not contain \"--\".") }
 //   })]
 import "std"
-import "apogee-http"
+import { UploadedFile } from "apogee-http"
 import "messages.grav"
 import "validator.grav"
 
@@ -50,7 +50,7 @@ namespace apogee {
         fn ignore(id: any, idColumn: string = "id") -> RuleSpec { self.ignoreId = id == null ? "" : str(id); self.idColumn = idColumn; return self; }
         // unique/exists: only rows where `column` is `value` count.
         fn where(column: string, value: any) -> RuleSpec { self.wheres.put(column, value); return self; }
-        fn toString() -> string { return self.params.size() == 0 ? self.name : self.name + ":" + Str.join(self.params, ","); }
+        fn toString() -> string { return self.params.isEmpty() ? self.name : self.name + ":" + Str.join(self.params, ","); }
     }
 
     // A closure as a rule.
@@ -158,10 +158,10 @@ namespace apogee {
             if (!(value is UploadedFile)) { fail(Messages.defaultFor("file", "file")); return; }
             let f = value as UploadedFile;
             let ext = f.extension();
-            if (self.allowed.size() > 0 && !self.allowed.contains(ext) && !(ext == "jpeg" && self.allowed.contains("jpg")) && !(ext == "jpg" && self.allowed.contains("jpeg"))) {
+            if (!self.allowed.isEmpty() && !self.allowed.contains(ext) && !(ext == "jpeg" && self.allowed.contains("jpg")) && !(ext == "jpg" && self.allowed.contains("jpeg"))) {
                 fail(Str.replace(Messages.defaultFor("mimes", "file"), ":values", Str.join(self.allowed, ", ")));
             }
-            if (self.types.size() > 0 && !Validator.mimeMatches(self.types, f.mimeType())) {
+            if (!self.types.isEmpty() && !Validator.mimeMatches(self.types, f.mimeType())) {
                 fail(Str.replace(Messages.defaultFor("mimetypes", "file"), ":values", Str.join(self.types, ", ")));
             }
             let kb = ((f.size() + 1023) / 1024) as long;
