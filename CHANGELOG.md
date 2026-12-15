@@ -6,6 +6,8 @@ compiler versions it builds with.
 
 ## Unreleased
 
+## 0.3.0 (2026-12-15)
+
 - **`RequestData`**: a request's input as a typed object a controller action takes,
   validated by its fields' types and their `@Rules`/`@Each` decorators, with
   `given(field)` and `applyTo(model)` for partial updates.
