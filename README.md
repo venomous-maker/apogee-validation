@@ -54,6 +54,45 @@ and the router validates it as it is made:
    with the `errorBag()`
 5. `passedValidation()`
 
+### Into an object
+
+`req.into::<T>()` gives what passed as an object instead of a map. `T` is any class
+with a constructor without arguments; its keys are the JSON mapper's
+(`@JsonName`, `@JsonSnakeCase`, `@JsonIgnore`).
+
+```typescript
+fn store(req: StorePostRequest) -> Response { let post = req.into::<PostData>(); … }
+```
+
+`RequestData` goes further: the object states its own rules and the action takes it.
+
+```typescript
+@JsonSnakeCase class UpdateUserData extends RequestData {
+    @Rules("sometimes|required|max:120") public name: string = ""
+    @Rules("email|unique:users,email,{id}") public email: string? = null     // {id}: the route's
+    public unitId: long = 0                                                  // "unit_id"
+    @Each("max:40|distinct") public tags: Array<string> = new Array<string>()
+    public address: AddressData = null                                       // "address.city", …
+}
+
+fn update(req: Request, data: UpdateUserData) -> Response {                  // valid, or never called
+    if (data.given("email")) { … }
+    data.applyTo(user)                                                       // only the fields sent
+    …
+}
+```
+
+- A field's type is a rule already: `string`, `integer`, `numeric`, `boolean`,
+  `date` (`DateTime`), `array`; `T?` is `nullable`. `@Rules` adds to it, `@Each`
+  is for a list's items, and nested classes bring theirs.
+- `authorize()`, `rules()` (replaces a field's), `messages()`, `attributes()`,
+  `prepareForValidation()` and `after(v)` work as in a form request, which is
+  `self.request`; `filled()` runs once the fields are set.
+- `applyTo(target, except)` copies the fields that were sent to those of the same
+  name. The target's class needs a decorator (a model's `@Table`), which is what
+  makes the compiler record its fields.
+- A value that fits the rules but not the field (too large for an `int`) is a 422.
+
 `validated()`, `safe()` (with `only`, `except`, `merge`) and
 `validatedInput(key)` give what passed.
 
