@@ -32,6 +32,7 @@
 import "std"
 import { HttpException, Request, ValidatesWhenResolved } from "apogee-http"
 import "validator.grav"
+import "request_data.grav"
 
 namespace apogee {
 
@@ -106,6 +107,15 @@ namespace apogee {
         fn validated() -> HashMap<string, any> { return self.validator().validated(); }
         // The same, with only/except/merge.
         fn safe() -> ValidatedInput { return self.validator().safe(); }
+        // The same, as an object: a new T with the validated fields set, by the JSON
+        // mapper's names (@JsonName, @JsonSnakeCase). T needs no base class, only a
+        // constructor without arguments; a field that was not sent keeps its default.
+        fn into<T>() -> T {
+            let o = reflect(T).create();
+            try { DataMap.fill(o, self.validated()); }
+            catch (e: DataError) { throw e.toValidation(); }
+            return o as T;
+        }
         // One validated value (a dotted path), or `fallback`.
         fn validatedInput(key: string, fallback: any = null) -> any { return self.safe().input(key, fallback); }
     }
