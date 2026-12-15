@@ -1,0 +1,303 @@
+// request_data.grav — RequestData: a request's input as a typed object, validated
+// by its own fields and handed to the action.
+//
+//   @JsonSnakeCase class UpdateUserData extends RequestData {
+//       @Rules("sometimes|required|max:120") public name: string = ""
+//       @Rules("email|unique:users,email,{id}") public email: string? = null   // {id}: the route's
+//       @Rules("min:1") public unitId: long = 0                                // "unit_id" in JSON
+//       @Each("max:40|distinct") public tags: Array<string> = new Array<string>()
+//       public startsAt: DateTime? = null
+//       public address: AddressData = null                                     // "address.city", …
+//   }
+//
+//   fn update(req: Request, data: UpdateUserData) -> Response {  // valid, or never called
+//       data.applyTo(user)                                       // only what was sent
+//       if (data.given("email")) { … }
+//   }
+//
+// A field's type is already a rule (string, integer, numeric, boolean, date, array;
+// `T?` is nullable); @Rules adds to it and @Each is for a list's items. Keys are
+// the JSON mapper's: the field's name, @JsonName("key"), or @JsonSnakeCase on the
+// class; @JsonIgnore leaves a field out. Nested classes need a constructor
+// without arguments and take the same decorators.
+//
+// A form request can fill any such class too: `req.into::<UserData>()`.
+import "std"
+import { Plain, Request, ValidatesWhenResolved } from "apogee-http"
+import "validator.grav"
+import "form_request.grav"
+
+namespace apogee {
+
+    // One field of a data class: its key in the input and how it is checked.
+    class DataField {
+        public field: FieldInfo
+        public key: string
+        public type: JsonType
+        public date: bool
+        public rules: string
+        public each: string
+        constructor(field: FieldInfo, key: string, type: JsonType, date: bool) {
+            self.field = field;
+            self.key = key;
+            self.type = type;
+            self.date = date;
+            let r = field.decorator("Rules");
+            let e = field.decorator("Each");
+            self.rules = r == null ? "" : r.text(0);
+            self.each = e == null ? "" : e.text(0);
+        }
+        fn typeRule() -> string {
+            if (self.date) { return "date"; }
+            switch (self.type.kind) {
+                case 0: { return "string"; }
+                case 1, 2: { return "integer"; }
+                case 3: { return "numeric"; }
+                case 4: { return "boolean"; }
+                case 7, 8, 9: { return "array"; }
+            }
+            return "";
+        }
+    }
+
+    // Reads validated input into objects, by reflection.
+    class DataMap {
+        private static plans: HashMap<string, Array<DataField>> = new HashMap<string, Array<DataField>>()
+        private static lock: Mutex = new Mutex()
+
+        // The fields of `cls` that input may fill (worked out once for each class).
+        static fn plan(cls: ClassInfo) -> Array<DataField> {
+            DataMap.lock.lock();
+            let known = DataMap.plans.getOr(cls.name, null);
+            DataMap.lock.unlock();
+            if (known != null) { return known; }
+            let out = new Array<DataField>();
+            let snake = cls.has("JsonSnakeCase");
+            for (f in cls.fields()) {
+                if (f.isPrivate() || f.isProtected() || f.isReadonly() || f.has("JsonIgnore") || !f.canSet()) { continue; }
+                let t = JsonMap.typeOf(f.typeName, f.declaringClass);
+                let date = t.written == "DateTime" || Str.endsWith(t.written, ".DateTime");
+                if (f.isNullable()) { t.nullable = true; }
+                if (t.kind < 0 && !date) { continue; }
+                let named = f.decorator("JsonName");
+                let key = named != null && named.text(0) != "" ? named.text(0) : (snake ? JsonMap.snake(f.name) : f.name);
+                out.push(new DataField(f, key, t, date));
+            }
+            DataMap.lock.lock();
+            DataMap.plans.put(cls.name, out);
+            DataMap.lock.unlock();
+            return out;
+        }
+
+        // The rules a class's fields state: "address.city", "lines.*.qty".
+        static fn rules(cls: ClassInfo) -> HashMap<string, any> {
+            let out = new HashMap<string, any>();
+            DataMap.collect(cls, "", out, 0);
+            return out;
+        }
+        private static fn collect(cls: ClassInfo, prefix: string, out: HashMap<string, any>, depth: int) {
+            if (depth > 8) { throw new StateError(cls.name + " contains itself: state the rules of its nested data in rules()"); }
+            for (f in DataMap.plan(cls)) {
+                let parts = new Array<string>();
+                // (a nested object may be null whether or not its type was written with `?`)
+                if ((f.type.nullable || f.type.kind == 7 || f.date) && !DataMap.names(f.rules, "required")) { parts.push("nullable"); }
+                if (f.typeRule() != "") { parts.push(f.typeRule()); }
+                if (f.rules != "") { parts.push(f.rules); }
+                // ("sometimes" and "bail" are read wherever they stand)
+                out.put(prefix + f.key, Str.join(parts, "|"));
+                if (f.type.kind == 7 && !f.date) { DataMap.collect(f.type.cls, prefix + f.key + ".", out, depth + 1); }
+                if (f.type.kind == 8) {
+                    let item = f.type.item;
+                    let one = new Array<string>();
+                    if (item.kind == 0) { one.push("string"); }
+                    else if (item.kind == 1 || item.kind == 2) { one.push("integer"); }
+                    else if (item.kind == 3) { one.push("numeric"); }
+                    else if (item.kind == 4) { one.push("boolean"); }
+                    else if (item.kind == 7) { one.push("array"); }
+                    if (f.each != "") { one.push(f.each); }
+                    if (!one.isEmpty()) { out.put(prefix + f.key + ".*", Str.join(one, "|")); }
+                    if (item.kind == 7) { DataMap.collect(item.cls, prefix + f.key + ".*.", out, depth + 1); }
+                }
+            }
+        }
+        private static fn names(rules: string, rule: string) -> bool {
+            for (r in Str.split(rules, "|")) { if (Str.trim(r) == rule) { return true; } }
+            return false;
+        }
+
+        // Fills `obj` from `values`; the names of the fields that had a value (or null).
+        // A missing key keeps the field's default. ValueError names what does not fit.
+        static fn fill(obj: any, values: HashMap<string, any>, path: string = "") -> Array<string> {
+            let given = new Array<string>();
+            for (f in DataMap.plan(ClassInfo.of(obj))) {
+                if (!values.containsKey(f.key)) { continue; }
+                let v = values.get(f.key);
+                if (f.type.kind != 0 && v is string && (v as string) == "") { v = null; }   // an empty form field
+                given.push(f.field.name);
+                if (v == null) {
+                    if (f.type.nullable || f.date || f.type.kind >= 5) { f.field.set(obj, null); }
+                    continue;
+                }
+                try { f.field.set(obj, f.date ? Validator.dateOf(v) as any : DataMap.value(v, f.type, path + f.key)); }
+                catch (e: DataError) { throw e; }
+                catch (_e: ValueError) { throw new DataError(path + f.key); }
+            }
+            return given;
+        }
+        private static fn value(v: any, t: JsonType, where: string) -> any {
+            if (t.kind == 4) { return Validator.isAccepted(v) as any; }
+            if (t.kind == 0 && !(v is string)) { return Validator.textOf(v) as any; }
+            if (t.kind == 7) {
+                if (!(v is HashMap<string, any>)) { throw new DataError(where); }
+                let o = t.cls.create();
+                DataMap.fill(o, v as HashMap<string, any>, where + ".");
+                return o;
+            }
+            if (t.kind == 8) {
+                let items = ClassInfo.listItems(v);
+                if (items == null) { throw new DataError(where); }
+                let out = new Array<any>();
+                for (i in 0..items.size()) { out.push(DataMap.item(items[i], t.item, where + "." + str(i))); }
+                return out as any;
+            }
+            if (t.kind == 9) {
+                let m = ClassInfo.mapEntries(v);
+                if (m == null) { throw new DataError(where); }
+                let out = new HashMap<string, any>();
+                for ((k, x) in m) { out.put(k, DataMap.item(x, t.item, where + "." + k)); }
+                return out as any;
+            }
+            return v;
+        }
+        // An item of a list or map must already have its own type (a field converts, a list does not).
+        private static fn item(v: any, t: JsonType, where: string) -> any {
+            if (v == null) { return null; }
+            try {
+                switch (t.kind) {
+                    case 1: { return Integer.parse(Validator.textOf(v)) as any; }
+                    case 2: { return Integer.parseLong(Validator.textOf(v)) as any; }
+                    case 3: { return Validator.toNumber(v) as any; }
+                }
+            } catch (_e: ValueError) { throw new DataError(where); }
+            return DataMap.value(v, t, where);
+        }
+    }
+
+    // A value that does not fit its field though the rules let it through (a number too large for an int).
+    class DataError extends ValueError {
+        public field: string
+        constructor(field: string) { super("the value of '" + field + "' does not fit its field"); self.field = field; }
+        fn toValidation() -> ValidationException {
+            let messages = new HashMap<string, Array<string>>();
+            messages.put(self.field, ["The " + Str.replace(self.field, "_", " ") + " field is not valid."]);
+            return ValidationException.withMessages(messages);
+        }
+    }
+
+    // The form request behind a RequestData: the same steps, asking the data object.
+    class DataRequest extends FormRequest {
+        private data: RequestData = null
+        constructor(req: Request, data: RequestData) { super(req); self.data = data; }
+        fn authorize() -> bool { return self.data.authorize(); }
+        fn rules() -> HashMap<string, any> { return self.data.allRules(); }
+        fn messages() -> HashMap<string, string> { return self.data.messages(); }
+        fn attributes() -> HashMap<string, string> { return self.data.attributes(); }
+        fn prepareForValidation() { self.data.prepareForValidation(); }
+        fn after(v: Validator) { self.data.after(v); }
+    }
+
+    abstract class RequestData implements ValidatesWhenResolved {
+        protected request: FormRequest
+        private sent: Array<string>
+        private done: bool
+
+        // (The container passes the request; subclasses need no constructor.)
+        constructor(req: Request) {
+            self.request = new DataRequest(req, self);
+            self.sent = new Array<string>();
+            self.done = false;
+        }
+
+        // ── what a subclass may say ────────────────────────────────────────────
+        fn authorize() -> bool { return true; }
+        // Rules beside the fields' own; one given here replaces that field's.
+        fn rules() -> HashMap<string, any> { return new HashMap<string, any>(); }
+        fn messages() -> HashMap<string, string> { return new HashMap<string, string>(); }
+        fn attributes() -> HashMap<string, string> { return new HashMap<string, string>(); }
+        // Before the rules: tidy the input (self.request.merge).
+        fn prepareForValidation() {}
+        // Checks that need the rules' results.
+        fn after(v: Validator) {}
+        // Once the fields are filled.
+        fn filled() {}
+
+        // ── the lifecycle ──────────────────────────────────────────────────────
+        fn validateResolved() {
+            if (self.done) { return; }
+            self.done = true;
+            self.request.validateResolved();
+            try { self.sent = DataMap.fill(self, self.request.validated()); }
+            catch (e: DataError) { throw e.toValidation(); }
+            self.filled();
+        }
+        // The fields' rules with the route's values in them, then rules().
+        fn allRules() -> HashMap<string, any> {
+            let out = DataMap.rules(ClassInfo.of(self));
+            let input = self.request.validationData();
+            for (key in out.keys()) {
+                // An object that was not sent asks nothing of its fields. (In a list, the validator sees to it.)
+                let dot = Str.lastIndexOf(key, ".");
+                if (dot > 0 && Str.indexOf(key, "*") < 0 && Plain.dig(input, key[..dot]) == null) { out.remove(key); continue; }
+                let text = str(out.get(key));
+                if (Str.indexOf(text, "{") < 0) { continue; }
+                out.put(key, self.withRoute(text));
+            }
+            out.putAll(self.rules());
+            return out;
+        }
+
+        // "{id}" as the route's id; braces that name no parameter stay (a regex's {3}).
+        private fn withRoute(text: string) -> string {
+            let out = "";
+            let rest = text;
+            while (true) {
+                let a = Str.indexOf(rest, "{");
+                let b = a < 0 ? -1 : Str.indexOf(rest[a..], "}");
+                if (b < 0) { return out + rest; }
+                let name = rest[a + 1..a + b];
+                let v = self.request.http.param(name);
+                out += rest[..a] + (v == "" ? "{" + name + "}" : v);
+                rest = rest[a + b + 1..];
+            }
+            return out;
+        }
+
+        // ── using it ───────────────────────────────────────────────────────────
+        // Whether the request sent this field (by its name here), null included.
+        fn given(field: string) -> bool { return self.sent.contains(field); }
+        fn givenFields() -> Array<string> { return self.sent; }
+        // What passed, as validated() of a form request.
+        fn validated() -> HashMap<string, any> { return self.request.validated(); }
+        // Copies the fields that were sent to those of the same name in `target` (a
+        // model): a PATCH. Fields `target` has not are left out, and those in `except`.
+        // Null empties a target field that cannot be null ("", 0, false).
+        fn applyTo(target: any, except: Array<string> = new Array<string>()) -> any {
+            let theirs = new HashMap<string, FieldInfo>();
+            for (f in ClassInfo.of(target).fields()) { theirs.put(f.name, f); }
+            // (the compiler records the fields of classes that use decorators or are reflected)
+            if (theirs.isEmpty()) { throw new StateError("applyTo cannot see the fields of " + ClassInfo.of(target).name + ": give the class a decorator"); }
+            for (f in DataMap.plan(ClassInfo.of(self))) {
+                let name = f.field.name;
+                if (!self.sent.contains(name) || except.contains(name) || !theirs.containsKey(name)) { continue; }
+                let to = theirs.get(name);
+                let v = f.field.get(self);
+                if (v == null && !to.isNullable() && !to.isObject()) {
+                    let t = JsonMap.typeOf(to.typeName, to.declaringClass);
+                    if (t.kind == 0) { v = "" as any; } else if (t.kind == 4) { v = false as any; } else { v = 0 as any; }
+                }
+                to.set(target, v);
+            }
+            return target;
+        }
+    }
+}
