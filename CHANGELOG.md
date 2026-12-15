@@ -6,6 +6,11 @@ compiler versions it builds with.
 
 ## Unreleased
 
+- **`RequestData`**: a request's input as a typed object a controller action takes,
+  validated by its fields' types and their `@Rules`/`@Each` decorators, with
+  `given(field)` and `applyTo(model)` for partial updates.
+- **`FormRequest.into::<T>()`**: the validated input as an object of any class.
+
 ## 0.2.2 (2026-12-09)
 
 - Needs grav 1.15.0 or later: with 1.14, the standard library's `Pool` and
