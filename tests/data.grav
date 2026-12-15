@@ -1,0 +1,137 @@
+// RequestData and into(): rules from fields, filling, partial updates, the router.
+import "std"
+import "std/net"
+import "../src/all.grav"
+import "apogee-http"
+import "apogee-routing"
+import "apogee-container"
+use apogee.*
+
+class Address {
+    @Rules("required|max:20") public city: string = ""
+    public floor: int = 1
+    constructor() {}
+}
+@JsonSnakeCase class Line {
+    @Rules("required") public sku: string = ""
+    @Rules("required|min:1") public unitPrice: long = 0
+    constructor() {}
+}
+@JsonSnakeCase class UserData extends RequestData {
+    @Rules("sometimes|required|max:10") public fullName: string = ""
+    @Rules("email|not_in:{id}@x.test") public email: string? = null
+    @Rules("min:18") public age: int = 0
+    public active: bool = true
+    public startsAt: DateTime? = null
+    @Each("max:3|distinct") public tags: Array<string> = new Array<string>()
+    public scores: Array<int> = new Array<int>()
+    public home: Address = null
+    public lines: Array<Line> = new Array<Line>()
+    @JsonName("ref") @Rules("regex:/^[A-Z]{3}$/") public code: string? = null
+    @JsonIgnore public secret: string = "kept"
+    fn authorize() -> bool { return self.request.header("X-Role") != "guest" }
+    fn messages() -> HashMap<string, string> { return {"full_name.max": "Too long."} }
+    fn after(v: Validator) { if (self.request.string("full_name") == "Nobody") { v.addError("full_name", "Who?") } }
+}
+@Table("people") class Person {
+    public fullName: string = "Old"
+    public email: string = "old@x.test"
+    public age: int = 40
+    public active: bool = true
+    public secret: string = "s"
+    constructor() {}
+}
+@JsonSnakeCase class Plain2 {
+    public fullName: string = "none"
+    public age: long = 7
+    public home: Address = null
+    constructor() {}
+}
+class StorePlain extends FormRequest {
+    fn rules() -> HashMap<string, any> { return {"full_name": "required|string", "age": "integer", "home.city": "string"} }
+}
+class UsersController extends Controller {
+    constructor() {}
+    fn update(req: Request, data: UserData) -> Response {
+        let p = new Person()
+        data.applyTo(p)
+        let lines: long = 0
+        for (l in data.lines) { lines += l.unitPrice }
+        let total = 0
+        for (s in data.scores) { total += s }
+        return Response.json({"id": str(req.route("id")) as any, "name": p.fullName, "email": p.email, "age": p.age, "active": p.active, "secret": p.secret,
+            "given": Str.join(data.givenFields(), ","), "city": data.home == null ? "" : data.home.city, "floor": data.home == null ? 0 : data.home.floor,
+            "lines": lines, "tags": Str.join(data.tags, "+"), "scores": total, "day": data.startsAt == null ? "" : data.startsAt!.date(), "code": data.code ?? ""})
+    }
+    fn plain(req: StorePlain) -> Response {
+        let p = req.into::<Plain2>()
+        return Response.json({"name": p.fullName as any, "age": p.age, "city": p.home == null ? "" : p.home.city, "map": req.validated().size()})
+    }
+}
+fn app() -> Router {
+    let r = new Router(new Container())
+    r.patch::<UsersController>("/users/{id}", "update")
+    r.post::<UsersController>("/plain", "plain")
+    return r
+}
+class Reply { public status: int = 0; public body: string = ""; constructor() {} }
+fn send(r: Router, method: string, path: string, body: string, role: string = "") -> Reply {
+    let q = Request.make(method, path, body, "application/json")
+    q.http.headers.set("Accept", "application/json")
+    if (role != "") { q.http.headers.set("X-Role", role) }
+    let res = new HttpKernel(r).handleRequest(q)
+    let out = new Reply()
+    out.status = res.statusCode()
+    out.body = JsonWriter.encode(res.data())
+    return out
+}
+
+test "fields state their rules" {
+    let r = DataMap.rules(reflect(UserData))
+    assertEq(str(r["full_name"]), "string|sometimes|required|max:10")
+    assertEq(str(r["tags.*"]), "string|max:3|distinct")
+    assertEq(str(r["home.city"]), "string|required|max:20")
+    assertEq(str(r["lines.*.unit_price"]), "integer|required|min:1")
+    assertEq(str(r["starts_at"]), "nullable|date")
+    assertEq(r.containsKey("secret"), false)
+}
+
+test "an action gets the object, and a patch touches only what was sent" {
+    let r = send(app(), "PATCH", "/users/7", "{\"full_name\": \"Ada\", \"email\": null, \"age\": \"21\", \"active\": false, \"secret\": \"stolen\", \"starts_at\": \"2026-12-01\", \"tags\": [\"a\", \"b\"], \"scores\": [1, \"2\"], \"home\": {\"city\": \"Thika\"}, \"lines\": [{\"sku\": \"x\", \"unit_price\": 5}, {\"sku\": \"y\", \"unit_price\": 6}], \"ref\": \"ABC\"}")
+    let j = Json.parse(r.body)
+    assertEq(r.status, 200)
+    assertEq("${j.getString("name", "")} [${j.getString("email", "")}] ${j.getInt("age", 0)} ${j.getBool("active", true)} ${j.getString("secret", "")}", "Ada [] 21 false s")
+    assertEq("${j.getString("city", "")} ${j.getInt("floor", 0)} ${j.getInt("lines", 0)} ${j.getString("tags", "")} ${j.getInt("scores", 0)} ${j.getString("day", "")} ${j.getString("code", "")}", "Thika 1 11 a+b 3 2026-12-01 ABC")
+    let one = Json.parse(send(app(), "PATCH", "/users/7", "{\"age\": 30}").body)
+    assertEq("${one.getString("name", "")} ${one.getString("email", "")} ${one.getInt("age", 0)} ${one.getString("given", "")}", "Old old@x.test 30 age")
+}
+
+test "what does not fit is a 422 naming the field, never a 500" {
+    for (body in ["{\"full_name\": \"much too long a name\"}", "{\"full_name\": null}", "{\"full_name\": \"Nobody\"}", "{\"email\": \"7@x.test\"}", "{\"age\": 17}", "{\"age\": 99999999999}",
+                  "{\"age\": \"x\"}", "{\"active\": \"maybe\"}", "{\"home\": {\"floor\": 2}}", "{\"home\": \"x\"}", "{\"lines\": [{\"sku\": \"x\", \"unit_price\": 0}]}", "{\"lines\": [\"x\"]}", "{\"tags\": [\"a\", \"a\"]}", "{\"tags\": [5]}",
+                  "{\"scores\": [99999999999]}", "{\"ref\": \"AB\"}", "{\"starts_at\": \"soon\"}"]) {
+        let r = send(app(), "PATCH", "/users/7", body)
+        assertEq(body + " " + str(r.status), body + " 422")
+    }
+    assertEq(Str.contains(send(app(), "PATCH", "/users/7", "{\"full_name\": \"much too long a name\"}").body, "Too long."), true)
+}
+
+class Bare { public age: int = 1; constructor() {} }
+class BareController extends Controller {
+    constructor() {}
+    fn update(data: UserData) -> Response { let b = new Bare(); try { data.applyTo(b) } catch (e: StateError) { return Response.json({"said": e.message() as any}) } return Response.json({"said": "" as any}) }
+}
+test "a target whose fields are not recorded is an error, not a silent no" {
+    let r = new Router(new Container())
+    r.patch::<BareController>("/bare", "update")
+    assertEq(Str.contains(send(r, "PATCH", "/bare", "{\"age\": 20}").body, "cannot see the fields"), true)
+}
+
+test "authorize() false is a 403" {
+    assertEq(send(app(), "PATCH", "/users/7", "{}", "guest").status, 403)
+}
+
+test "a form request fills a plain class, and still gives its map" {
+    let j = Json.parse(send(app(), "POST", "/plain", "{\"full_name\": \"Ada\", \"home\": {\"city\": \"Kisii\"}, \"extra\": 1}").body)
+    assertEq("${j.getString("name", "")} ${j.getInt("age", 0)} ${j.getString("city", "")} ${j.getInt("map", 0)}", "Ada 7 Kisii 2")
+}
