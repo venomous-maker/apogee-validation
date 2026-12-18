@@ -6,6 +6,8 @@ compiler versions it builds with.
 
 ## Unreleased
 
+## 0.4.0 (2026-12-18)
+
 ### Security
 
 - `image`, `mimes`, `extensions`, `mimetypes` and `FileRule` look at the file's bytes.
