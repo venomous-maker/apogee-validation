@@ -247,3 +247,51 @@ test "ValidationException.withMessages: errors without rules" {
     let e = ValidationException.withMessages({"email": ["These credentials do not match our records."]})
     assertEq("${e.status} ${e.errors().first("email")}", "422 These credentials do not match our records.")
 }
+
+test "files are judged by their bytes, not by what the client calls them" {
+    let passes = fn(rules: any, name: string, type: string, content: Bytes) -> bool {
+        let fd = new FormData()
+        fd.addFile("f", name, type, content)
+        let req = Request.make("POST", "/u")
+        req.http.headers.set("Content-Type", fd.contentType())
+        req.http.bodyBytes = fd.body()
+        let v = Validator.make(req.all(), {"f": rules})
+        v.request = req
+        return !v.fails()
+    }
+    let svg = Bytes.fromString("<svg xmlns=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"></svg>")
+    let gif = Bytes.fromString("GIF89a/*<script>alert(1)</script>")
+    let text = Bytes.fromString("a,b\n1,2\n")
+    let zip = Bytes.fromString("PK\x03\x04....")
+    let real = png(10, 10)
+    // an SVG that says it is a PNG
+    for (r in ["mimetypes:image/png,image/jpeg", "mimetypes:image/png", "image", "mimes:png,jpg"]) {
+        assert(!passes(r, "a.svg", "image/png", svg), r)
+        assert(!passes(r, "a.png", "image/png", svg), r)
+        assert(!passes(r, "a.png", "image/png", text), r)
+        assert(!passes(r, "a.svg", "image/png", real), r)
+        assert(passes(r, "a.png", "image/png", real), r)
+    }
+    assert(!passes([FileRule.image()], "a.svg", "image/svg+xml", svg))
+    assert(!passes([FileRule.any().mimeTypes(["image/*"])], "a.png", "image/png", text))
+    assert(!passes("image", "a.svg", "image/svg+xml", svg))
+    assert(passes("image:allow_svg", "a.svg", "image/svg+xml", svg))
+    assert(passes([FileRule.image(true)], "a.svg", "image/svg+xml", svg))
+    assert(passes("mimes:svg", "a.svg", "image/svg+xml", svg))
+    assert(passes("mimetypes:image/*", "a.svg", "image/svg+xml", svg))
+    // a file that is two things at once goes by its name too
+    assert(!passes("image", "a.html", "image/gif", gif))
+    assert(!passes("mimetypes:image/gif", "a.html", "image/gif", gif))
+    assert(!passes("mimetypes:text/plain", "a.html", "text/plain", text))
+    assert(passes("image", "a.gif", "image/gif", gif))
+    // the rest
+    assert(passes("image", "a.jpg", "image/jpeg", real))            // (a PNG called .jpg is an image)
+    assert(!passes("mimes:jpg", "a.jpg", "image/jpeg", real))
+    assert(passes("mimes:png", "upload", "image/png", real))
+    assert(passes("mimes:CSV,txt", "a.csv", "text/csv", text))
+    assert(passes("mimetypes:text/csv", "a.csv", "text/csv", text))
+    assert(passes("mimes:docx", "a.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", zip))
+    assert(!passes("mimes:docx", "a.zip", "application/zip", zip))
+    assert(!passes("mimes:pdf", "a.pdf", "application/pdf", text))
+    assert(!passes("mimes:txt", "a.txt", "text/plain", zip))
+}

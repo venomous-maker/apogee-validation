@@ -20,7 +20,7 @@
 // validated data. A field path may use `*` for each element ("items.*.qty").
 import "std"
 import "std/net"
-import { FlashStore, HttpException, Plain, Renderable, Request, Response, UploadedFile } from "apogee-http"
+import { FileType, FlashStore, HttpException, Plain, Renderable, Request, Response, UploadedFile } from "apogee-http"
 import "messages.grav"
 import "rules.grav"
 
@@ -502,13 +502,11 @@ namespace apogee {
                 case "date_equals": return self.compareDate(v, p[0], 0, true)
                 // files
                 case "file": return v is UploadedFile
-                case "image": return v is UploadedFile && Validator.listed((v as UploadedFile).extension(), "jpg,jpeg,png,gif,bmp,svg,webp")
+                case "image": return v is UploadedFile && Validator.fileIs(v as UploadedFile, Str.split(p.contains("allow_svg") ? "jpg,png,gif,bmp,webp,svg" : "jpg,png,gif,bmp,webp", ","))
                 case "mimes", "extensions": {
-                    if (!(v is UploadedFile)) { return false; }
-                    let ext = (v as UploadedFile).extension();
-                    return p.contains(ext) || (ext == "jpeg" && p.contains("jpg")) || (ext == "jpg" && p.contains("jpeg"));
+                    return v is UploadedFile && Validator.fileIs(v as UploadedFile, p);
                 }
-                case "mimetypes": return v is UploadedFile && Validator.mimeMatches(p, (v as UploadedFile).mimeType())
+                case "mimetypes": return v is UploadedFile && Validator.typeIs(v as UploadedFile, p)
                 case "dimensions": return v is UploadedFile && Validator.dimensionsFit((v as UploadedFile).bytes(), p)
                 case "active_url": {
                     if (!(v is string) || !Validator.isUrl(v as string, new Array<string>())) { return false; }
@@ -780,6 +778,29 @@ namespace apogee {
                 }
             }
             return true;
+        }
+        // Whether a file is one of the extensions `allowed`, by its name and by its bytes:
+        // both must say one of them (a PNG named .jpg passes where both are allowed). A
+        // type whose bytes do not show it (txt, csv) goes by the name.
+        static fn fileIs(f: UploadedFile, allowed: Array<string>) -> bool {
+            let ext = f.extension();
+            let type = FileType.sniff(f.bytes());
+            let named = ext == "" && type != "";
+            let shown = type == "" && !FileType.isTelling(ext);
+            for (x in allowed) {
+                let a = Str.lower(Str.trim(x));
+                if (a == ext || (a == "jpg" && ext == "jpeg") || (a == "jpeg" && ext == "jpg")) { named = true; }
+                // (a ZIP is a .docx only when it is named one; the same for XML's kinds)
+                if (FileType.suits(type, a) && ((type != "application/zip" && type != "text/xml") || a == ext)) { shown = true; }
+            }
+            return named && shown;
+        }
+        // Whether a file's type (UploadedFile.detectedType) matches a pattern. One named as
+        // something a browser runs (.html, .svg) must be that.
+        static fn typeIs(f: UploadedFile, patterns: Array<string>) -> bool {
+            let type = f.detectedType();
+            let active = FileType.activeWord(f.extension());
+            return (active == "" || Str.contains(type, active)) && Validator.mimeMatches(patterns, type);
         }
         static fn mimeMatches(patterns: Array<string>, mime: string) -> bool {
             let m = Str.lower(mime);

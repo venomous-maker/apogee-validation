@@ -148,7 +148,14 @@ namespace apogee {
         public maxKb: long = 0
         public minKb: long = 0
         static fn any() -> FileRule { return new FileRule(); }
-        static fn image() -> FileRule { let f = new FileRule(); for (e in ["jpg", "jpeg", "png", "gif", "bmp", "svg", "webp"]) { f.allowed.push(e); } return f; }
+        // An image, by its bytes and its name. SVG can hold scripts, which run when a browser
+        // opens the file: only with `allowSvg`.
+        static fn image(allowSvg: bool = false) -> FileRule {
+            let f = new FileRule();
+            for (e in ["jpg", "jpeg", "png", "gif", "bmp", "webp"]) { f.allowed.push(e); }
+            if (allowSvg) { f.allowed.push("svg"); }
+            return f;
+        }
         static fn types(extensions: Array<string>) -> FileRule { let f = new FileRule(); for (e in extensions) { f.allowed.push(Str.lower(e)); } return f; }
         fn extensions(list: Array<string>) -> FileRule { self.allowed = new Array<string>(); for (e in list) { self.allowed.push(Str.lower(e)); } return self; }
         fn mimeTypes(list: Array<string>) -> FileRule { for (t in list) { self.types.push(Str.lower(t)); } return self; }
@@ -157,11 +164,10 @@ namespace apogee {
         fn validate(attribute: string, value: any, fail: fn(string)) {
             if (!(value is UploadedFile)) { fail(Messages.defaultFor("file", "file")); return; }
             let f = value as UploadedFile;
-            let ext = f.extension();
-            if (!self.allowed.isEmpty() && !self.allowed.contains(ext) && !(ext == "jpeg" && self.allowed.contains("jpg")) && !(ext == "jpg" && self.allowed.contains("jpeg"))) {
+            if (!self.allowed.isEmpty() && !Validator.fileIs(f, self.allowed)) {
                 fail(Str.replace(Messages.defaultFor("mimes", "file"), ":values", Str.join(self.allowed, ", ")));
             }
-            if (!self.types.isEmpty() && !Validator.mimeMatches(self.types, f.mimeType())) {
+            if (!self.types.isEmpty() && !Validator.typeIs(f, self.types)) {
                 fail(Str.replace(Messages.defaultFor("mimetypes", "file"), ":values", Str.join(self.types, ", ")));
             }
             let kb = ((f.size() + 1023) / 1024) as long;

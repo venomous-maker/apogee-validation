@@ -131,7 +131,10 @@ everything after `regex:` is its pattern).
 - **Files:** `file`, `image`, `mimes`, `extensions`, `mimetypes`,
   `dimensions:width=,height=,min_width=,max_width=,min_height=,max_height=,ratio=3/2`.
   Sizes are read from the PNG, GIF, JPEG, WebP or BMP header, with no image
-  library.
+  library. The type is read from the file's bytes; `image` and `mimes` want its
+  name to agree. A type whose bytes do not show it (`txt`, `csv`) goes by the
+  name, or for `mimetypes` by the `Content-Type` sent. `image` takes no SVG,
+  which can hold scripts, unless it is `image:allow_svg`.
 - **Database:** `unique:table[,column[,ignoreId[,idColumn]]]`,
   `exists:table[,column]`, asked through `Validator.presence`, a
   `PresenceVerifier` the framework connects to Orbit.

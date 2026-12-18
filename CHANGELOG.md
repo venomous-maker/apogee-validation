@@ -6,6 +6,20 @@ compiler versions it builds with.
 
 ## Unreleased
 
+### Security
+
+- `image`, `mimes`, `extensions`, `mimetypes` and `FileRule` look at the file's bytes.
+  They took the client's word before (its file name, its `Content-Type`), so an SVG with
+  a script in it passed as `image/png`. `mimes` and `image` want the name and the bytes
+  both to say an allowed type; a type whose bytes do not show it (`txt`, `csv`) still
+  goes by the name. (apogee-view issue #3, reported by @Steiner-254.)
+- **Breaking:** `image` and `FileRule.image()` no longer accept SVG, which can hold
+  scripts: write `image:allow_svg` or `FileRule.image(true)` to accept it.
+
+### Requirements
+
+- Needs grav 1.17.0 or later and apogee-http 0.5.0.
+
 ## 0.3.0 (2026-12-15)
 
 - **`RequestData`**: a request's input as a typed object a controller action takes,
