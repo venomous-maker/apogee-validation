@@ -1,0 +1,30 @@
+// grav bench bench/validation.grav — what validating a request's data costs.
+import "std"
+import { Plain } from "apogee-http"
+import "../src/all.grav"
+use apogee.*
+
+class B {
+    static n: long = 0
+    static form: HashMap<string, any> = B.map("{\"name\": \"Ada Lovelace\", \"email\": \"ada@example.com\", \"age\": 36, \"role\": \"admin\", \"code\": \"AB-1234\", \"born\": \"1815-12-10\", \"password\": \"correct horse\", \"password_confirmation\": \"correct horse\"}")
+    static bad: HashMap<string, any> = B.map("{\"name\": \"\", \"email\": \"nope\", \"age\": 7, \"role\": \"king\", \"code\": \"x\", \"born\": \"never\", \"password\": \"a\"}")
+    static order: HashMap<string, any> = B.items(50)
+    static fn map(text: string) -> HashMap<string, any> { return Plain.parse(text) as HashMap<string, any> }
+    static fn items(n: int) -> HashMap<string, any> {
+        let list = new Array<any>()
+        for (i in 0..n) { let m = new HashMap<string, any>(); m.put("sku", "sku-${i}"); m.put("qty", (i + 1) as long); list.push(m) }
+        let out = new HashMap<string, any>(); out.put("items", list); return out
+    }
+    static fn rules() -> HashMap<string, any> {
+        return {
+            "name": "required|string|max:120", "email": "required|email|max:255", "age": "nullable|integer|between:18,120",
+            "role": "required|in:admin,editor,viewer", "code": "required|regex:/^[A-Z]{2}-[0-9]{4}$/", "born": "date|before:now",
+            "password": "required|string|min:8|confirmed",
+        }
+    }
+    static fn orderRules() -> HashMap<string, any> { return {"items": "required|array|max:100", "items.*.sku": "required|string|max:40", "items.*.qty": "required|integer|gte:1"} }
+}
+bench "seven fields that pass" { B.n += Validator.make(B.form, B.rules()).validate().size() }
+bench "seven fields that fail" { B.n += Validator.make(B.bad, B.rules()).errors().count() }
+bench "fifty items, two fields each" { B.n += Validator.make(B.order, B.orderRules()).validate().size() }
+bench "fifty items, distinct" { B.n += Validator.make(B.order, {"items.*.sku": "distinct"}).validate().size() }
