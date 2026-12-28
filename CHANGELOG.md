@@ -6,6 +6,27 @@ compiler versions it builds with.
 
 ## Unreleased
 
+### Requirements
+
+- Needs grav 1.24.0-beta.8 or later, for variadic methods.
+
+### Added
+
+- The values written out, beside the forms that take an array: `Rule.in("admin",
+  "editor")`, `isIn`, `notIn`, `oneOf`, `FileRule.types/extensions/mimeTypes`,
+  `ValidatedInput.only/except` and `MessageBag.hasAny`.
+- `bench/validation.grav`: benchmarks.
+
+### Changed
+
+- A rule string (`"required|email|max:255"`) is parsed once, its regular expression
+  compiled once, and shared by every request after: a form of seven fields validates in
+  under half the time. `distinct` and `in_array` read the list once, not once an element.
+
+### Fixed
+
+- `not_regex:` in a rule string was read as two rules, "not_" and `regex:`, and threw.
+
 ## 0.4.0 (2026-12-18)
 
 ### Security

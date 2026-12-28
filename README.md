@@ -139,13 +139,13 @@ everything after `regex:` is its pattern).
   `exists:table[,column]`, asked through `Validator.presence`, a
   `PresenceVerifier` the framework connects to Orbit.
 
-Built rules: `Rule.in(list)`, `Rule.notIn`, `Rule.unique(table,
+Built rules: `Rule.in("admin", "editor")` (or an array), `Rule.notIn`, `Rule.unique(table,
 column).ignore(id).where(col, v)`, `Rule.exists`, `Rule.requiredIf(fn)`,
 `Rule.prohibitedIf(fn)`, `Rule.excludeIf(fn)`, `Rule.when(cond, rules,
 otherwise)`, `Rule.anyOf([rules, rules])`, `Rule.dimensions("...")`,
 `Rule.regex`, `Rule.dateFormat`, `Rule.check(fn(attribute, value, fail))`
 (a closure), `Password.min(n).letters().mixedCase().numbers().symbols()`,
-and `FileRule.image().maxKilobytes(n).extensions([...])`. Your own:
+and `FileRule.image().maxKilobytes(n).extensions("jpg", "png")`. Your own:
 implement `ValidationRule` (plus `DataAwareRule` to see all the data, and
 `implicit()` to run on missing fields), or `Validator.extend(name, fn,
 message)` for a rule usable by name.

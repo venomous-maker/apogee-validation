@@ -295,3 +295,33 @@ test "files are judged by their bytes, not by what the client calls them" {
     assert(!passes("mimes:pdf", "a.pdf", "application/pdf", text))
     assert(!passes("mimes:txt", "a.txt", "text/plain", zip))
 }
+
+test "values written out: Rule.in, FileRule, only, except, hasAny" {
+    let v = Validator.make(json("{\"role\": \"king\", \"plan\": \"pro\", \"size\": \"m\"}"), {"role": ["required", Rule.in("admin", "editor")], "plan": [Rule.notIn("free", "trial")], "size": [Rule.oneOf("s", "m")]})
+    assertEq("${v.errors().fields().size()} ${v.errors().first("role")} ${v.errors().hasAny("plan", "role")}", "1 The selected role is invalid. true")
+    let ok = Validator.make(json("{\"a\": 1, \"b\": 2, \"c\": 3}"), {"a": "integer", "b": "integer", "c": "integer"}).safe()
+    assertEq("${ok.only("a", "c").size()} ${ok.except("a", "c").size()}", "2 1")
+    assertEq("${FileRule.types("PNG", "jpg").allowed.size()} ${FileRule.any().extensions("a").mimeTypes("x/y", "z/*").types.size()}", "2 2")
+}
+
+test "not_regex in a rule string; a bad pattern is told only where it is used" {
+    assertEq(check(json("{\"x\": \"abc\"}"), {"x": "required|not_regex:/^[a-z|]+$/"}).first("x"), "The x field format is invalid.")
+    assertEq(check(json("{\"x\": \"123\"}"), {"x": "required|not_regex:/^[a-z|]+$/"}).isEmpty(), true)
+    assertEq(check(json("{}"), {"x": "regex:/(/"}).isEmpty(), true)
+}
+
+test "a rule string is parsed once and shared: fields, lists, and many threads" {
+    let bad = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (t in 0..4) {
+        ts.push(Thread.spawn(fn() {
+            for (i in 0..60) {
+                let e = check(json("{\"a\": \"${i}\", \"b\": \"x\", \"l\": [\"p\", \"q\", \"p\"]}"), {
+                    "a": "bail|integer|regex:/^[0-9]+$/", "b": ["nullable|string", "min:2"], "l.*": "distinct", "c${i}": "required|in:${i},x" })
+                if (e.fields().size() != 4 || e.has("a") || e.has("l.1") || !e.has("l.2")) { bad.add(1) }
+            }
+        }))
+    }
+    for (t in ts) { t.join() }
+    assertEq(bad.get(), 0 as long)
+}

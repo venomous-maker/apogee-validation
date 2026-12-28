@@ -32,7 +32,21 @@ namespace apogee {
         public params: Array<string>
         public spec: RuleSpec
         public obj: ValidationRule
-        constructor(name: string, params: Array<string>) { self.name = name; self.params = params; self.spec = null; self.obj = null; }
+        // Whether it runs for a missing or blank field too (a rule object says so itself).
+        public implicit: bool
+        // An exclude* rule.
+        public excluding: bool
+        // regex, not_regex: the pattern, compiled once (null when it is not one: the check says so).
+        public re: Regex = null
+        constructor(name: string, params: Array<string>) {
+            self.name = name; self.params = params; self.spec = null; self.obj = null;
+            self.implicit = Validator.implicitName(name);
+            self.excluding = Str.startsWith(name, "exclude");
+            if ((name == "regex" || name == "not_regex") && !params.isEmpty()) {
+                try { self.re = Validator.regexOf(params[0]); } catch (e: Exception) { self.re = null; }
+            }
+        }
+        fn pattern() -> Regex { return self.re != null ? self.re : Validator.regexOf(self.params[0]); }
     }
 
     // A field's parsed rules and the flags among them.
@@ -43,7 +57,23 @@ namespace apogee {
         public sometimes: bool = false
         public numeric: bool = false
         public array: bool = false
+        public excluding: bool = false
         constructor() { self.rules = new Array<ParsedRule>(); }
+        fn add(p: ParsedRule) {
+            switch (p.name) {
+                case "bail": self.bail = true
+                case "nullable": self.nullable = true
+                case "sometimes": self.sometimes = true
+                case "numeric", "integer", "decimal": { self.numeric = true; self.rules.push(p); }
+                case "array", "list": { self.array = true; self.rules.push(p); }
+                default: { if (p.excluding) { self.excluding = true; } self.rules.push(p); }
+            }
+        }
+        fn addAll(other: FieldRules) {
+            for (p in other.rules) { self.rules.push(p); }
+            self.bail = self.bail || other.bail; self.nullable = self.nullable || other.nullable; self.sometimes = self.sometimes || other.sometimes;
+            self.numeric = self.numeric || other.numeric; self.array = self.array || other.array; self.excluding = self.excluding || other.excluding;
+        }
     }
 
     // Validated data: only, except, merge, typed reads.
@@ -58,11 +88,17 @@ namespace apogee {
             for (k in keys) { if (self.data.containsKey(k)) { out.put(k, self.data[k]); } }
             return out;
         }
+        fn only(...keys: string) -> HashMap<string, any> {
+            let out = new HashMap<string, any>();
+            for (k in keys) { if (self.data.containsKey(k)) { out.put(k, self.data[k]); } }
+            return out;
+        }
         fn except(keys: Array<string>) -> HashMap<string, any> {
             let out = new HashMap<string, any>();
             self.data.forEach(fn(k: string, v: any) { if (!keys.contains(k)) { out.put(k, v); } });
             return out;
         }
+        fn except(...keys: string) -> HashMap<string, any> { return self.except(Rule.listOf(...keys)); }
         // The data with `values` added (for saving: validated fields plus a user id, say).
         fn merge(values: HashMap<string, any>) -> HashMap<string, any> {
             let out = new HashMap<string, any>();
@@ -134,6 +170,12 @@ namespace apogee {
         private excluded: HashSet<string>
         private hooks: Array<fn(Validator)>
         private ran: bool
+        // What distinct and in_array found in the data, by path: read once, not once an element.
+        private counts: HashMap<string, HashMap<string, int>> = null
+        // Rule strings already parsed, for every validator: an application's are few, and the
+        // same on each request. (Some hold an id, "unique:users,email,7": emptied when full.)
+        private static parsed: HashMap<string, FieldRules> = new HashMap<string, FieldRules>()
+        private static parsedLock: Mutex = new Mutex()
         // Rules added by name: Validator.extend("even", fn, message).
         private static extensions: HashMap<string, fn(string, any, Array<string>, Validator) -> bool> = new HashMap<string, fn(string, any, Array<string>, Validator) -> bool>()
         private static extensionMessages: HashMap<string, string> = new HashMap<string, string>()
@@ -222,6 +264,7 @@ namespace apogee {
                 let s = rules as string;
                 // A regex may hold "|": keep "regex:..." and what follows whole.
                 let at = Str.indexOf(s, "regex:");
+                if (at >= 4 && s[at - 4..at] == "not_") { at -= 4; }
                 if (at >= 0) {
                     let before = s[..at];
                     for (p in Str.split(before, "|")) { if (Str.trim(p) != "") { out.push(Str.trim(p)); } }
@@ -246,40 +289,67 @@ namespace apogee {
             return out;
         }
         private fn parse(rules: any) -> FieldRules {
+            if (rules is string) { return Validator.parseText(rules as string); }
             let fr = new FieldRules();
-            for (item in Validator.ruleItems(rules)) {
-                let p: ParsedRule = null;
-                if (item is string) {
-                    let s = item as string;
-                    let colon = Str.indexOf(s, ":");
-                    let name = Str.lower(colon >= 0 ? s[..colon] : s);
-                    let params = new Array<string>();
-                    if (colon >= 0) {
-                        let rest = s[colon + 1..];
-                        if (name == "regex" || name == "not_regex" || name == "date_format") { params.push(rest); }
-                        else { for (x in Str.split(rest, ",")) { params.push(Str.trim(x)); } }
-                    }
-                    p = new ParsedRule(name, params);
-                } else if (item is RuleSpec) {
-                    let spec = item as RuleSpec;
-                    p = new ParsedRule(spec.name, spec.params);
-                    p.spec = spec;
-                } else if (item is ValidationRule) {
-                    p = new ParsedRule("object", new Array<string>());
-                    p.obj = item as ValidationRule;
-                } else {
-                    throw new ValueError("not a rule: " + str(item));
+            Validator.collect(rules, fr);
+            return fr;
+        }
+        private static fn collect(rules: any, fr: FieldRules) {
+            if (rules is Array<any>) {
+                for (x in rules as Array<any>) {
+                    if (x is string) { fr.addAll(Validator.parseText(x as string)); }
+                    else if (x is ConditionalRules) { let c = x as ConditionalRules; Validator.collect(c.condition ? c.whenTrue as any : c.whenFalse as any, fr); }
+                    else { fr.add(Validator.parseItem(x)); }
                 }
-                switch (p.name) {
-                    case "bail": fr.bail = true
-                    case "nullable": fr.nullable = true
-                    case "sometimes": fr.sometimes = true
-                    case "numeric", "integer", "decimal": { fr.numeric = true; fr.rules.push(p); }
-                    case "array", "list": { fr.array = true; fr.rules.push(p); }
-                    default: fr.rules.push(p)
-                }
+            } else if (rules is Array<string>) {
+                for (x in rules as Array<string>) { fr.addAll(Validator.parseText(x)); }
+            } else if (rules is string) {
+                fr.addAll(Validator.parseText(rules as string));
+            } else if (rules != null) {
+                fr.add(Validator.parseItem(rules));
+            }
+        }
+        // A rule string's rules ("required|max:5"): parsed once, then shared (nothing changes them).
+        private static fn parseText(text: string) -> FieldRules {
+            Validator.parsedLock.lock();
+            let known = Validator.parsed.getOr(text, null);
+            Validator.parsedLock.unlock();
+            if (known != null) { return known; }
+            let fr = new FieldRules();
+            for (item in Validator.ruleItems(text)) { fr.add(Validator.parseItem(item)); }
+            if (text.length <= 4096) {
+                Validator.parsedLock.lock();
+                if (Validator.parsed.size() >= 1024) { Validator.parsed.clear(); }
+                Validator.parsed.put(text, fr);
+                Validator.parsedLock.unlock();
             }
             return fr;
+        }
+        private static fn parseItem(item: any) -> ParsedRule {
+            if (item is string) {
+                let s = item as string;
+                let colon = Str.indexOf(s, ":");
+                let name = Str.lower(colon >= 0 ? s[..colon] : s);
+                let params = new Array<string>();
+                if (colon >= 0) {
+                    let rest = s[colon + 1..];
+                    if (name == "regex" || name == "not_regex" || name == "date_format") { params.push(rest); }
+                    else { for (x in Str.split(rest, ",")) { params.push(Str.trim(x)); } }
+                }
+                return new ParsedRule(name, params);
+            }
+            if (item is RuleSpec) {
+                let spec = item as RuleSpec;
+                let p = new ParsedRule(spec.name, spec.params);
+                p.spec = spec;
+                return p;
+            }
+            if (item is ValidationRule) {
+                let p = new ParsedRule("object", new Array<string>());
+                p.obj = item as ValidationRule;
+                return p;
+            }
+            throw new ValueError("not a rule: " + str(item));
         }
         // The concrete fields a pattern names ("items.*.qty" -> "items.0.qty", ...).
         private fn expand(pattern: string) -> Array<string> {
@@ -334,37 +404,42 @@ namespace apogee {
         }
         private fn validateField(pattern: string, field: string, fr: FieldRules) {
             let value = self.value(field);
-            let isPresent = self.present(field) || value != null;
+            let isPresent = value != null || self.present(field);
             // exclude* first: an excluded field is neither validated nor returned.
-            for (r in fr.rules) {
-                if (Str.startsWith(r.name, "exclude") && self.excludes(r, field, value)) { self.excluded.add(field); return; }
+            if (fr.excluding) {
+                for (r in fr.rules) { if (r.excluding && self.excludes(r, field, value)) { self.excluded.add(field); return; } }
             }
             if (fr.sometimes && !isPresent) { return; }
             let kind = fr.numeric ? "numeric" : (fr.array || value is Array<any> ? "array" : (value is UploadedFile ? "file" : "string"));
             for (r in fr.rules) {
-                if (Str.startsWith(r.name, "exclude")) { continue; }
-                let implicit = Validator.isImplicit(r);
-                if (!implicit) {
+                if (r.excluding) { continue; }
+                if (!Validator.isImplicit(r)) {
                     if (!isPresent) { continue; }
                     if (value == null && fr.nullable) { continue; }
                     if (value is string && Str.trim(value as string) == "") { continue; }
                 }
-                let failures = new Array<string>();
+                let failures: Array<string> = null;
                 if (r.obj != null) {
+                    failures = new Array<string>();
                     if (r.obj is DataAwareRule) { (r.obj as DataAwareRule).setData(self.data); }
-                    r.obj.validate(self.attributeName(field), value, fn(m: string) { failures.push(m); });
+                    let told = failures;
+                    r.obj.validate(self.attributeName(field), value, fn(m: string) { told.push(m); });
                 } else if (!self.check(r, field, value, kind)) {
-                    failures.push(self.messageFor(pattern, field, r, kind));
+                    self.bag.add(field, self.messageFor(pattern, field, r, kind));
+                } else { continue; }
+                if (failures != null) {
+                    if (failures.isEmpty()) { continue; }
+                    for (m in failures) { self.bag.add(field, Messages.fill(m, self.attributeName(field), new HashMap<string, string>())); }
                 }
-                for (m in failures) { self.bag.add(field, Messages.fill(m, self.attributeName(field), new HashMap<string, string>())); }
-                if (!failures.isEmpty() && (fr.bail || self.stopOnFirstFailure)) { return; }
+                if (fr.bail || self.stopOnFirstFailure) { return; }
                 // A field that is not of the right type does not get its size rules checked against nonsense.
-                if (!failures.isEmpty() && (r.name == "numeric" || r.name == "integer" || r.name == "array" || r.name == "string")) { return; }
+                if (r.name == "numeric" || r.name == "integer" || r.name == "array" || r.name == "string") { return; }
             }
         }
         static fn isImplicit(r: ParsedRule) -> bool {
-            if (r.obj != null) { return r.obj.implicit(); }
-            let n = r.name;
+            return r.obj != null ? r.obj.implicit() : r.implicit;
+        }
+        static fn implicitName(n: string) -> bool {
             return Str.startsWith(n, "required") || Str.startsWith(n, "prohibited") || Str.startsWith(n, "missing") ||
                    Str.startsWith(n, "accepted") || Str.startsWith(n, "declined") || n == "present" || n == "filled" || n == "prohibits";
         }
@@ -455,8 +530,8 @@ namespace apogee {
                 case "uppercase": return v is string && Str.upper(v as string) == v as string
                 case "hex_color": return v is string && Validator.isHexColor(v as string)
                 case "timezone": return v is string && Validator.isTimezone(v as string)
-                case "regex": return v is string && Validator.regexOf(p[0]).test(v as string)
-                case "not_regex": return v is string && !Validator.regexOf(p[0]).test(v as string)
+                case "regex": return v is string && r.pattern().test(v as string)
+                case "not_regex": return v is string && !r.pattern().test(v as string)
                 // sizes
                 case "min": return self.sizeOf(v, kind) >= Validator.num(p, 0)
                 case "max": return self.sizeOf(v, kind) <= Validator.num(p, 0)
@@ -491,9 +566,9 @@ namespace apogee {
                 case "doesnt_start_with": { let t = Validator.textOf(v); for (x in p) { if (Str.startsWith(t, x)) { return false; } } return true; }
                 case "doesnt_end_with": { let t = Validator.textOf(v); for (x in p) { if (Str.endsWith(t, x)) { return false; } } return true; }
                 case "doesnt_contain": { if (!(v is Array<any>)) { return true; } let have = Validator.textsOf(v as Array<any>); for (x in p) { if (have.contains(x)) { return false; } } return true; }
-                case "contains": { if (!(v is Array<any>)) { return false; } for (x in p) { if (!Validator.textsOf(v as Array<any>).contains(x)) { return false; } } return true; }
+                case "contains": { if (!(v is Array<any>)) { return false; } let have = Validator.textsOf(v as Array<any>); for (x in p) { if (!have.contains(x)) { return false; } } return true; }
                 case "distinct": return self.isDistinct(field, v, p)
-                case "in_array": return Validator.textsOf(Plain.digAll(self.data, p[0])).contains(Validator.textOf(v))
+                case "in_array": return self.countOf(p[0], false).containsKey(Validator.textOf(v))
                 // dates
                 case "after": return self.compareDate(v, p[0], 1, false)
                 case "after_or_equal": return self.compareDate(v, p[0], 1, true)
@@ -671,7 +746,8 @@ namespace apogee {
         static fn isUlid(s: string) -> bool {
             if (s.length != 26 || (s[0] as int) > 55) { return false; }
             for (i in 0..26) {
-                let c = Str.upper(s)[i] as int;
+                let c = s[i] as int;
+                if (c >= 97 && c <= 122) { c -= 32; }
                 let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90 && c != 73 && c != 76 && c != 79 && c != 85);
                 if (!ok) { return false; }
             }
@@ -743,12 +819,21 @@ namespace apogee {
             for (x in parts) { pattern.push(Format.toIntOr(x, -1) >= 0 ? "*" : x); }
             let ignoreCase = p.contains("ignore_case");
             let mine = ignoreCase ? Str.lower(Validator.textOf(v)) : Validator.textOf(v);
-            let count = 0;
-            for (x in Plain.digAll(self.data, Str.join(pattern, "."))) {
+            return self.countOf(Str.join(pattern, "."), ignoreCase).getOr(mine, 0) <= 1;
+        }
+        // How often each value (as text) stands at `path` in the data ("items.*.sku").
+        private fn countOf(path: string, ignoreCase: bool) -> HashMap<string, int> {
+            let key = ignoreCase ? path + "|i" : path;
+            if (self.counts == null) { self.counts = new HashMap<string, HashMap<string, int>>(); }
+            let known = self.counts.getOr(key, null);
+            if (known != null) { return known; }
+            let m = new HashMap<string, int>();
+            for (x in Plain.digAll(self.data, path)) {
                 let t = ignoreCase ? Str.lower(Validator.textOf(x)) : Validator.textOf(x);
-                if (t == mine) { count += 1; }
+                m.put(t, m.getOr(t, 0) + 1);
             }
-            return count <= 1;
+            self.counts.put(key, m);
+            return m;
         }
         // width=, height=, min_width=, max_width=, min_height=, max_height=, ratio=3/2 (or 1.5).
         static fn dimensionsFit(data: Bytes, p: Array<string>) -> bool {
@@ -828,17 +913,20 @@ namespace apogee {
             return Messages.humanize(field);
         }
         private fn messageFor(pattern: string, field: string, r: ParsedRule, kind: string) -> string {
-            let template = "";
-            let keyed = [field + "." + r.name, pattern + "." + r.name];
-            for (k in keyed) { if (template == "" && self.custom.containsKey(k)) { template = self.custom[k]; } }
+            let template = self.custom.isEmpty() ? "" : self.customFor(pattern, field, r);
+            if (template == "") { template = Validator.extensionMessages.getOr(r.name, Messages.defaultFor(r.name, kind)); }
+            return Messages.fill(template, self.attributeName(field), self.placeholders(r));
+        }
+        // The application's own message for this field and rule ("" for none).
+        private fn customFor(pattern: string, field: string, r: ParsedRule) -> string {
+            let template = self.custom.getOr(field + "." + r.name, "");
+            if (template == "") { template = self.custom.getOr(pattern + "." + r.name, ""); }
             if (template == "") {
                 for ((k, text) in self.custom) {
                     if (Str.contains(k, "*") && Str.endsWith(k, "." + r.name) && MessageBag.matches(k[..k.length - r.name.length - 1], field)) { template = text; }
                 }
             }
-            if (template == "" && self.custom.containsKey(r.name)) { template = self.custom[r.name]; }
-            if (template == "") { template = Validator.extensionMessages.getOr(r.name, Messages.defaultFor(r.name, kind)); }
-            return Messages.fill(template, self.attributeName(field), self.placeholders(r));
+            return template != "" ? template : self.custom.getOr(r.name, "");
         }
         private fn placeholders(r: ParsedRule) -> HashMap<string, string> {
             let m = new HashMap<string, string>();

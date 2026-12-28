@@ -72,8 +72,14 @@ namespace apogee {
 
     class Rule {
         static fn in(values: Array<string>) -> RuleSpec { return new RuleSpec("in", values); }
+        // The values written out: Rule.in("admin", "editor").
+        static fn in(...values: string) -> RuleSpec { return new RuleSpec("in", Rule.listOf(...values)); }
         static fn isIn(values: Array<string>) -> RuleSpec { return Rule.in(values); }
+        static fn isIn(...values: string) -> RuleSpec { return Rule.in(...values); }
         static fn notIn(values: Array<string>) -> RuleSpec { return new RuleSpec("not_in", values); }
+        static fn notIn(...values: string) -> RuleSpec { return new RuleSpec("not_in", Rule.listOf(...values)); }
+        // (written-out values as an array)
+        static fn listOf(...values: string) -> Array<string> { let out = new Array<string>(); for (v in values) { out.push(v); } return out; }
         // The value must not already be in `table`.`column` (column defaults to the field's name).
         static fn unique(table: string, column: string = "") -> RuleSpec { return new RuleSpec("unique", [table, column]); }
         // The value must be in `table`.`column`.
@@ -94,6 +100,7 @@ namespace apogee {
         }
         // One of `values` exactly (an enum's names, say).
         static fn oneOf(values: Array<string>) -> RuleSpec { return Rule.isIn(values); }
+        static fn oneOf(...values: string) -> RuleSpec { return Rule.in(...values); }
         static fn regex(pattern: string) -> RuleSpec { let a = new Array<string>(); a.push(pattern); return new RuleSpec("regex", a); }
         static fn dateFormat(format: string) -> RuleSpec { let a = new Array<string>(); a.push(format); return new RuleSpec("date_format", a); }
         // A closure rule (implicit: it runs even for a missing field).
@@ -157,6 +164,9 @@ namespace apogee {
             return f;
         }
         static fn types(extensions: Array<string>) -> FileRule { let f = new FileRule(); for (e in extensions) { f.allowed.push(Str.lower(e)); } return f; }
+        static fn types(...extensions: string) -> FileRule { return FileRule.types(Rule.listOf(...extensions)); }
+        fn extensions(...list: string) -> FileRule { return self.extensions(Rule.listOf(...list)); }
+        fn mimeTypes(...list: string) -> FileRule { return self.mimeTypes(Rule.listOf(...list)); }
         fn extensions(list: Array<string>) -> FileRule { self.allowed = new Array<string>(); for (e in list) { self.allowed.push(Str.lower(e)); } return self; }
         fn mimeTypes(list: Array<string>) -> FileRule { for (t in list) { self.types.push(Str.lower(t)); } return self; }
         fn maxKilobytes(kb: long) -> FileRule { self.maxKb = kb; return self; }
