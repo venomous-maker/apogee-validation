@@ -18,6 +18,7 @@ namespace apogee {
         // Whether `field` has an error (a `*` pattern matches: "items.*.price").
         fn has(field: string) -> bool { return !self.get(field).isEmpty(); }
         fn hasAny(fields: Array<string>) -> bool { for (f in fields) { if (self.has(f)) { return true; } } return false; }
+        fn hasAny(...fields: string) -> bool { for (f in fields) { if (self.has(f)) { return true; } } return false; }
         // The first message for `field` (or for any field when ""), or "".
         fn first(field: string = "") -> string {
             if (field == "") { return self.order.isEmpty() ? "" : self.byField[self.order[0]][0]; }
@@ -184,12 +185,15 @@ namespace apogee {
         static fn fill(template: string, attribute: string, values: HashMap<string, string>) -> string {
             let out = template;
             if (Str.indexOf(out, ":") < 0) { return out; }
-            out = Str.replace(out, ":ATTRIBUTE", Str.upper(attribute));
-            out = Str.replace(out, ":Attribute", attribute.length > 0 ? Str.upper(attribute[..1]) + attribute[1..] : attribute);
+            if (Str.contains(out, ":A")) {
+                out = Str.replace(out, ":ATTRIBUTE", Str.upper(attribute));
+                out = Str.replace(out, ":Attribute", attribute.length > 0 ? Str.upper(attribute[..1]) + attribute[1..] : attribute);
+            }
             out = Str.replace(out, ":attribute", attribute);
+            if (Str.indexOf(out, ":") < 0) { return out; }
             // Longer keys first, so ":values" is not eaten by ":value".
             let keys = values.keys();
-            keys.sortBy(fn(a: string, b: string) -> int { return b.length - a.length; });
+            if (keys.size() > 1) { keys.sortBy(fn(a: string, b: string) -> int { return b.length - a.length; }); }
             for (k in keys) { out = Str.replace(out, ":" + k, values[k]); }
             return out;
         }
