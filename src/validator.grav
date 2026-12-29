@@ -513,7 +513,7 @@ namespace apogee {
                 case "list": return v is Array<any>
                 case "json": { if (!(v is string)) { return false; } try { Json.parse(v as string); return true; } catch (e: Exception) { return false; } }
                 case "date": return Validator.dateOf(v) != null
-                case "date_format": { if (!(v is string)) { return false; } try { DateTime.parse(v as string, Validator.strftime(p[0])); return true; } catch (e: Exception) { return false; } }
+                case "date_format": return v is string && !p.isEmpty() && DateTime.tryParse(v as string, Validator.strftime(p[0])) != null
                 case "email": return v is string && Validator.isEmail(v as string)
                 case "url": return v is string && Validator.isUrl(v as string, p)
                 case "ip": return v is string && IpAddress.isValid(v as string)

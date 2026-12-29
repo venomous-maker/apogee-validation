@@ -82,6 +82,10 @@ test "formats: emails, URLs, addresses, ids, dates, patterns, digits" {
     assertEq(be.fields().size(), 20)
     assertEq(be.first("end"), "The end field must be a date after start.")
     assertEq(be.first("df"), "The df field must match the format d/m/Y.")
+    let dates = json("{\"a\": \"31/02/2026\", \"b\": \"14/11/2026 x\", \"c\": 20261114, \"d\": \"2026-11-14\", \"e\": \"14/11/26 09:30\", \"f\": \"2026-11-14\"}")
+    let de = check(dates, {"a": "date_format:d/m/Y", "b": "date_format:d/m/Y", "c": "date_format:Ymd", "d": "date_format:%Y-%m-%d",
+                           "e": "date_format:d/m/y H:i", "f": "date_format"})
+    assertEq(Str.join(de.fields(), ","), "a,b,c,f")                     // f: a rule without its format never passes
 }
 
 class EvenRule implements ValidationRule {
