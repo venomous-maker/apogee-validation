@@ -6,6 +6,15 @@ compiler versions it builds with.
 
 ## Unreleased
 
+### Requirements
+
+- Needs grav 1.25.0 or later.
+
+### Changed
+
+- `date_format` asks `DateTime.tryParse` instead of catching an exception: a value that does not
+  fit costs about 1,500 fewer instructions. What passes is the same.
+
 ## 0.5.0 (2026-12-29)
 
 ### Requirements
